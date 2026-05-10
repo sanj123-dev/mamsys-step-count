@@ -1,9 +1,11 @@
 import { getCachedSteps } from '@/src/steps/cache';
+import { setCachedSteps } from '@/src/steps/cache';
 import {
   ensureHealthConnectAvailable,
   refreshAndCacheHealthConnectSteps,
   requestHealthConnectStepsPermission,
 } from '@/src/steps/health-connect';
+import { readTodayPedometerSteps } from '@/src/steps/pedometer';
 import type { StepSnapshot } from '@/src/steps/types';
 import { getRegisteredUser } from '@/src/storage/user-storage';
 import { getStepLogsApi, logStepsApi } from '@/src/service/step-logs';
@@ -11,6 +13,7 @@ import { getStepLogSummaryApi } from '@/src/service/step-log-summaries';
 import type { DailyStepSummaryDto } from '@/src/model/dto';
 import { getLocalDateString } from '@/src/utils/date';
 import { withTimeout } from '@/src/utils/timeout';
+import { Platform } from 'react-native';
 
 export interface StepSession {
   snapshot: StepSnapshot;
@@ -31,12 +34,20 @@ export async function loadInitialStepSnapshot(): Promise<StepSnapshot> {
   const cached = await getCachedSteps();
   return {
     steps: cached,
-    source: 'health-connect',
+    source: Platform.OS === 'android' ? 'health-connect' : 'pedometer',
     isLive: false,
   };
 }
 
 export async function startBestAvailableStepFlow(): Promise<StepSession> {
+  if (Platform.OS !== 'android') {
+    const steps = await withTimeout(readTodayPedometerSteps(), 10000, 'Pedometer read timed out');
+    await setCachedSteps(steps);
+    return {
+      snapshot: { steps, source: 'pedometer', isLive: false },
+    };
+  }
+
   await withTimeout(
     ensureHealthConnectAvailable(),
     8000,
@@ -67,7 +78,11 @@ export async function readBestAvailableStepSnapshot(): Promise<StepSnapshot> {
     return session.snapshot;
   } catch {
     const cached = await getCachedSteps();
-    return { steps: cached, source: 'health-connect', isLive: false };
+    return {
+      steps: cached,
+      source: Platform.OS === 'android' ? 'health-connect' : 'pedometer',
+      isLive: false,
+    };
   }
 }
 
