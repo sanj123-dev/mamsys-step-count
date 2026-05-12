@@ -4,6 +4,8 @@ import {
   readTodayHealthConnectTotals,
   requestHealthConnectStepsPermission,
 } from '@/src/steps/health-connect';
+import { readTodayPedometerSteps } from '@/src/steps/pedometer';
+import { readTodayHealthKitTotals } from '@/src/steps/health-kit';
 import type { StepSnapshot } from '@/src/steps/types';
 import { getRegisteredUser } from '@/src/storage/user-storage';
 import { getStepLogSummaryApi } from '@/src/service/step-log-summaries';
@@ -11,6 +13,8 @@ import { upsertDailyStepSummaryApi } from '@/src/service/daily-step-summaries';
 import type { DailyStepSummaryDto } from '@/src/model/dto';
 import { getLocalDateString } from '@/src/utils/date';
 import { withTimeout } from '@/src/utils/timeout';
+import { CALORIES_PER_STEP, METERS_PER_STEP } from '@/src/utils/constants';
+import { Platform } from 'react-native';
 
 export interface StepSession {
   snapshot: StepSnapshot;
@@ -21,12 +25,56 @@ export async function loadInitialStepSnapshot(): Promise<StepSnapshot> {
   const cached = await getCachedSteps();
   return {
     steps: cached,
-    source: 'health-connect',
+    source: Platform.OS === 'ios' ? 'pedometer' : 'health-connect',
     isLive: false,
   };
 }
 
 export async function startBestAvailableStepFlow(): Promise<StepSession> {
+  if (Platform.OS === 'ios') {
+    try {
+      const totals = await withTimeout(
+        readTodayHealthKitTotals(),
+        15000,
+        'iOS HealthKit read timed out'
+      );
+      const steps = Math.max(0, Math.floor(totals.steps));
+      const distanceMeters = Math.max(
+        0,
+        Number((totals.distanceMeters || steps * METERS_PER_STEP).toFixed(2))
+      );
+      const calories = Math.max(
+        0,
+        Number((totals.calories || steps * CALORIES_PER_STEP).toFixed(2))
+      );
+      return {
+        snapshot: {
+          steps,
+          distanceMeters,
+          calories,
+          source: 'healthkit',
+          isLive: false,
+        },
+      };
+    } catch {
+      const pedometerSteps = await withTimeout(
+        readTodayPedometerSteps(),
+        15000,
+        'iOS pedometer read timed out'
+      );
+      const steps = Math.max(0, Math.floor(pedometerSteps));
+      return {
+        snapshot: {
+          steps,
+          distanceMeters: Math.max(0, Number((steps * METERS_PER_STEP).toFixed(2))),
+          calories: Math.max(0, Number((steps * CALORIES_PER_STEP).toFixed(2))),
+          source: 'pedometer',
+          isLive: false,
+        },
+      };
+    }
+  }
+
   try {
     await withTimeout(
       ensureHealthConnectAvailable(),
@@ -75,7 +123,8 @@ export async function readBestAvailableStepSnapshot(): Promise<StepSnapshot> {
     return session.snapshot;
   } catch {
     const cached = await getCachedSteps();
-    return { steps: cached, source: 'health-connect', isLive: false };
+    const source = Platform.OS === 'ios' ? 'pedometer' : 'health-connect';
+    return { steps: cached, source, isLive: false };
   }
 }
 

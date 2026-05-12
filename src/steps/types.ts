@@ -1,4 +1,4 @@
-export type StepSource = 'health-connect' | 'pedometer';
+export type StepSource = 'health-connect' | 'healthkit' | 'pedometer';
 
 export interface StepSnapshot {
   steps: number;

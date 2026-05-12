@@ -9,7 +9,15 @@
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMotionUsageDescription": "This app reads your step count to show activity progress and sync daily totals.",
+        "NSHealthShareUsageDescription": "This app reads your Health data to show daily activity and sync progress.",
+        "NSHealthUpdateUsageDescription": "This app updates your health-related activity summaries."
+      },
+      "entitlements": {
+        "com.apple.developer.healthkit": true
+      }
     },
     "android": {
       "usesCleartextTraffic": true,
