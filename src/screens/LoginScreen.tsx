@@ -13,6 +13,7 @@ import {
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { loginUser } from '@/src/auth/user-api';
+import { isOrganizationEmail, ORG_EMAIL_ERROR_MESSAGE } from '@/src/auth/email-policy';
 
 type Field = 'email' | 'password';
 
@@ -30,6 +31,10 @@ export default function LoginScreen() {
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail || !password) {
       setError('Please enter email and password.');
+      return;
+    }
+    if (!isOrganizationEmail(normalizedEmail)) {
+      setError(ORG_EMAIL_ERROR_MESSAGE);
       return;
     }
 

@@ -1,13 +1,13 @@
 import { getCachedSteps } from '@/src/steps/cache';
 import {
   ensureHealthConnectAvailable,
-  refreshAndCacheHealthConnectSteps,
+  readTodayHealthConnectTotals,
   requestHealthConnectStepsPermission,
 } from '@/src/steps/health-connect';
 import type { StepSnapshot } from '@/src/steps/types';
 import { getRegisteredUser } from '@/src/storage/user-storage';
-import { getStepLogsApi, logStepsApi } from '@/src/service/step-logs';
 import { getStepLogSummaryApi } from '@/src/service/step-log-summaries';
+import { upsertDailyStepSummaryApi } from '@/src/service/daily-step-summaries';
 import type { DailyStepSummaryDto } from '@/src/model/dto';
 import { getLocalDateString } from '@/src/utils/date';
 import { withTimeout } from '@/src/utils/timeout';
@@ -16,16 +16,6 @@ export interface StepSession {
   snapshot: StepSnapshot;
 }
 
-
-function toLocalDateTimeString(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  const hours = String(date.getHours()).padStart(2, '0');
-  const minutes = String(date.getMinutes()).padStart(2, '0');
-  const seconds = String(date.getSeconds()).padStart(2, '0');
-  return `${year}-${month}-${day}T${hours}:${minutes}:${seconds}`;
-}
 
 export async function loadInitialStepSnapshot(): Promise<StepSnapshot> {
   const cached = await getCachedSteps();
@@ -37,27 +27,45 @@ export async function loadInitialStepSnapshot(): Promise<StepSnapshot> {
 }
 
 export async function startBestAvailableStepFlow(): Promise<StepSession> {
-  await withTimeout(
-    ensureHealthConnectAvailable(),
-    8000,
-    'Health Connect availability check timed out'
-  );
+  try {
+    await withTimeout(
+      ensureHealthConnectAvailable(),
+      8000,
+      'Health Connect availability check timed out'
+    );
+  } catch (error) {
+    throw new Error(
+      `HC_AVAILABILITY_FAILED: ${error instanceof Error ? error.message : 'Unknown error'}`
+    );
+  }
+
   const granted = await withTimeout(
     requestHealthConnectStepsPermission(),
     10000,
     'Health Connect permission request timed out'
   );
-  if (!granted) throw new Error('Health Connect permission denied');
+  if (!granted) throw new Error('HC_PERMISSION_DENIED: Health Connect permission denied');
 
-  const hcSteps = await withTimeout(
-    refreshAndCacheHealthConnectSteps(),
-    15000,
-    'Health Connect read timed out'
-  );
-  if (hcSteps < 0) throw new Error('No steps available from Health Connect');
+  let totals;
+  try {
+    totals = await withTimeout(
+      readTodayHealthConnectTotals(),
+      15000,
+      'Health Connect read timed out'
+    );
+  } catch (error) {
+    throw new Error(`HC_READ_FAILED: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+  if (totals.steps < 0) throw new Error('No steps available from Health Connect');
 
   return {
-    snapshot: { steps: hcSteps, source: 'health-connect', isLive: false },
+    snapshot: {
+      steps: totals.steps,
+      distanceMeters: totals.distanceMeters,
+      calories: totals.calories,
+      source: 'health-connect',
+      isLive: false,
+    },
   };
 }
 
@@ -71,36 +79,57 @@ export async function readBestAvailableStepSnapshot(): Promise<StepSnapshot> {
   }
 }
 
-export async function syncTodayStepsToBackend(totalSteps: number): Promise<number | null> {
+export async function syncTodayStepsToBackend(snapshot: StepSnapshot): Promise<number | null> {
+  const totalSteps = snapshot.steps;
   const observed = Math.max(0, Math.floor(totalSteps));
   if (observed <= 0) return null;
 
   const user = await getRegisteredUser();
   const userId = Number(user?.userId);
-  if (!Number.isFinite(userId) || userId <= 0) return null;
+  if (!Number.isFinite(userId) || userId <= 0) {
+    console.warn('[step-sync] Skipping backend sync: no valid registered user.');
+    return null;
+  }
 
   const date = getLocalDateString();
+  let existing: DailyStepSummaryDto | null = null;
+  try {
+    existing = await getStepLogSummaryApi(userId, date);
+  } catch {
+    // Allow first sync of the day (or missing record) to proceed via upsert.
+    existing = null;
+  }
+  const serverSteps = Math.max(0, Math.floor(existing?.totalSteps ?? 0));
 
-  // Ask the server what it already has so we send only the true delta.
-  // This makes the sync idempotent: the same observed total sent twice results
-  // in delta = 0 on the second call and no DB write.
-  // Any network/server error here propagates to syncToServerIfNeeded's catch block,
-  // which leaves lastSyncedStepsRef unchanged so the next refresh retries.
-  const summary = await getStepLogSummaryApi(userId, date);
-  const serverHas = summary.totalSteps ?? 0;
+  const distanceMeters = Math.max(
+    0,
+    Number((snapshot.distanceMeters ?? observed * 0.78).toFixed(2))
+  );
+  const calories = Math.max(0, Number((snapshot.calories ?? observed * 0.04).toFixed(2)));
+  const serverDistance = Math.max(0, Number((existing?.totalDistanceMeters ?? 0).toFixed(2)));
+  const serverCalories = Math.max(0, Number((existing?.totalCalories ?? 0).toFixed(2)));
 
-  const delta = observed - serverHas;
-  if (delta <= 0) return serverHas;
+  const stepsMismatch = serverSteps !== observed;
+  const distanceMismatch = Math.abs(serverDistance - distanceMeters) > 0.01;
+  const caloriesMismatch = Math.abs(serverCalories - calories) > 0.01;
+  if (!stepsMismatch && !distanceMismatch && !caloriesMismatch) {
+    return observed;
+  }
 
-  const now = toLocalDateTimeString(new Date());
-  await logStepsApi({
+  console.log('[step-sync] Upsert payload', {
     userId,
-    deviceId: 1,
-    steps: delta,
-    distanceMeters: Number((delta * 0.78).toFixed(2)),
-    calories: Number((delta * 0.04).toFixed(2)),
-    startTime: now,
-    endTime: now,
+    date,
+    totalSteps: observed,
+    totalDistanceMeters: distanceMeters,
+    totalCalories: calories,
+  });
+
+  await upsertDailyStepSummaryApi({
+    userId,
+    date,
+    totalSteps: observed,
+    totalDistanceMeters: distanceMeters,
+    totalCalories: calories,
   });
 
   return observed;
@@ -115,16 +144,7 @@ export async function fetchTodaySummaryFromBackend(): Promise<DailyStepSummaryDt
   return getStepLogSummaryApi(userId, date);
 }
 
-export async function fetchTodayStepLogsFromBackend() {
-  const user = await getRegisteredUser();
-  const userId = Number(user?.userId);
-  if (!Number.isFinite(userId) || userId <= 0) return [];
-
-  const date = getLocalDateString();
-  return getStepLogsApi(userId, date);
-}
-
 export async function syncBestAvailableStepsToBackend(): Promise<number | null> {
   const snapshot = await readBestAvailableStepSnapshot();
-  return syncTodayStepsToBackend(snapshot.steps);
+  return syncTodayStepsToBackend(snapshot);
 }

@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "FitEmp",
+    "name": "Mamsys Health",
     "slug": "rn-app",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -12,10 +12,18 @@
       "supportsTablet": true
     },
     "android": {
+      "usesCleartextTraffic": true,
       "permissions": [
         "android.permission.ACTIVITY_RECOGNITION",
         "android.permission.health.READ_STEPS",
-        "com.google.android.apps.healthdata.permission.READ_STEPS"
+        "android.permission.health.READ_DISTANCE",
+        "android.permission.health.READ_ACTIVE_CALORIES_BURNED",
+        "android.permission.health.READ_TOTAL_CALORIES_BURNED",
+        "android.permission.health.READ_HEALTH_DATA_IN_BACKGROUND",
+        "com.google.android.apps.healthdata.permission.READ_STEPS",
+        "com.google.android.apps.healthdata.permission.READ_DISTANCE",
+        "com.google.android.apps.healthdata.permission.READ_ACTIVE_CALORIES_BURNED",
+        "com.google.android.apps.healthdata.permission.READ_TOTAL_CALORIES_BURNED"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
@@ -47,10 +55,12 @@
       [
         "expo-splash-screen",
         {
-          "image": "./assets/images/splash-icon.png",
-          "resizeMode": "cover",
+          "image": "./assets/images/icon.png",
+          "resizeMode": "contain",
+          "imageWidth": 220,
           "backgroundColor": "#ffffff",
           "dark": {
+            "image": "./assets/images/icon.png",
             "backgroundColor": "#000000"
           }
         }

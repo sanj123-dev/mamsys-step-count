@@ -172,21 +172,6 @@ export default function LeaderboardScreen() {
     [challenges, selectedId]
   );
 
-  const onSelectChallenge = async (id: number) => {
-    if (id === selectedId) return;
-    setSelectedId(id);
-    setIsBoardLoading(true);
-    setError('');
-    try {
-      setLeaderboard(await getChallengeLeaderboardApi(id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load leaderboard');
-      setLeaderboard([]);
-    } finally {
-      setIsBoardLoading(false);
-    }
-  };
-
   const onRefresh = useCallback(async () => {
     setIsRefreshing(true);
     try {
@@ -230,61 +215,6 @@ export default function LeaderboardScreen() {
           <Text style={styles.pageSubtitle}>Compete &amp; climb the ranks</Text>
         </View>
 
-        {/* ── Challenge chips ── */}
-        {challenges.length > 0 && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chipsRow}
-          >
-            {challenges.map((c) => {
-              const active = c.id === selectedId;
-              return (
-                <Pressable
-                  key={c.id}
-                  style={[styles.chip, active && styles.chipActive]}
-                  onPress={() => void onSelectChallenge(c.id)}
-                >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {c.name}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-        )}
-
-        {/* ── Challenge banner ── */}
-        {selectedChallenge && statusMeta && (
-          <View style={styles.bannerCard}>
-            <View style={styles.bannerRow}>
-              <Text style={styles.bannerName} numberOfLines={1}>
-                {selectedChallenge.name}
-              </Text>
-              <View style={[styles.statusPill, { backgroundColor: statusMeta.bg }]}>
-                <Ionicons name={statusMeta.icon as any} size={11} color={statusMeta.color} />
-                <Text style={[styles.statusText, { color: statusMeta.color }]}>
-                  {statusMeta.label}
-                </Text>
-              </View>
-            </View>
-            <View style={styles.bannerMeta}>
-              <View style={styles.bannerMetaItem}>
-                <Ionicons name="calendar-outline" size={12} color="#64748b" />
-                <Text style={styles.bannerMetaText}>
-                  {fmtDate(selectedChallenge.startDate)} – {fmtDate(selectedChallenge.endDate)}
-                </Text>
-              </View>
-              {leaderboard.length > 0 && (
-                <View style={styles.bannerMetaItem}>
-                  <Ionicons name="people-outline" size={12} color="#64748b" />
-                  <Text style={styles.bannerMetaText}>{leaderboard.length} participants</Text>
-                </View>
-              )}
-            </View>
-          </View>
-        )}
-
         {/* ── Loader ── */}
         {busy && (
           <View style={styles.loaderRow}>
@@ -296,6 +226,35 @@ export default function LeaderboardScreen() {
         {/* ── Bar chart leaderboard ── */}
         {!busy && leaderboard.length > 0 && (
           <View style={styles.boardCard}>
+            {selectedChallenge && statusMeta && (
+              <View style={styles.unifiedTopBlock}>
+                <View style={styles.bannerRow}>
+                  <Text style={styles.bannerName} numberOfLines={1}>
+                    {selectedChallenge.name}
+                  </Text>
+                  <View style={[styles.statusPill, { backgroundColor: statusMeta.bg }]}>
+                    <Ionicons name={statusMeta.icon as any} size={11} color={statusMeta.color} />
+                    <Text style={[styles.statusText, { color: statusMeta.color }]}>
+                      {statusMeta.label}
+                    </Text>
+                  </View>
+                </View>
+                <View style={styles.bannerMeta}>
+                  <View style={styles.bannerMetaItem}>
+                    <Ionicons name="calendar-outline" size={12} color="#64748b" />
+                    <Text style={styles.bannerMetaText}>
+                      {fmtDate(selectedChallenge.startDate)} - {fmtDate(selectedChallenge.endDate)}
+                    </Text>
+                  </View>
+                  {leaderboard.length > 0 && (
+                    <View style={styles.bannerMetaItem}>
+                      <Ionicons name="people-outline" size={12} color="#64748b" />
+                      <Text style={styles.bannerMetaText}>{leaderboard.length} participants</Text>
+                    </View>
+                  )}
+                </View>
+              </View>
+            )}
 
             {/* Card header with legend */}
             <View style={styles.boardHeader}>
@@ -375,20 +334,6 @@ const styles = StyleSheet.create({
   pageTitle: { fontSize: 28, fontWeight: '800', color: '#0b3d3b', letterSpacing: -0.5 },
   pageSubtitle: { fontSize: 13, color: '#64748b', fontWeight: '500', marginTop: 2 },
 
-  // Challenge chips
-  chipsRow: { gap: 8, paddingRight: 4 },
-  chip: {
-    borderRadius: 999,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    backgroundColor: '#e2f3f1',
-    borderWidth: 1.5,
-    borderColor: '#b7d9d6',
-  },
-  chipActive: { backgroundColor: '#0f766e', borderColor: '#0f766e' },
-  chipText: { fontSize: 13, fontWeight: '600', color: '#0f766e' },
-  chipTextActive: { color: '#ffffff' },
-
   // Banner
   bannerCard: {
     backgroundColor: '#ffffff',
@@ -442,6 +387,13 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowRadius: 8,
     elevation: 3,
+  },
+  unifiedTopBlock: {
+    marginBottom: 12,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e7f0ef',
+    gap: 10,
   },
   boardHeader: {
     flexDirection: 'row',

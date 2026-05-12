@@ -13,6 +13,7 @@ import {
 import MaterialIcons from '@expo/vector-icons/MaterialIcons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { createUser } from '@/src/auth/user-api';
+import { isOrganizationEmail, ORG_EMAIL_ERROR_MESSAGE } from '@/src/auth/email-policy';
 
 type Field = 'firstName' | 'lastName' | 'email' | 'password' | 'confirmPassword';
 
@@ -41,6 +42,10 @@ export default function RegisterScreen() {
     }
     if (!/^\S+@\S+\.\S+$/.test(normalizedEmail)) {
       setError('Please enter a valid email.');
+      return;
+    }
+    if (!isOrganizationEmail(normalizedEmail)) {
+      setError(ORG_EMAIL_ERROR_MESSAGE);
       return;
     }
     if (password.length < 6) {

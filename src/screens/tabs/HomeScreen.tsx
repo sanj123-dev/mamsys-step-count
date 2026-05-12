@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
+import { useFocusEffect } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import {
   fetchTodaySummaryFromBackend,
@@ -10,6 +11,7 @@ import {
   syncTodayStepsToBackend,
 } from '@/src/steps/service';
 import type { DailyStepSummaryDto } from '@/src/model/dto';
+import type { StepSnapshot } from '@/src/steps/types';
 import { MetricsRow } from '@/src/components/dashboard/MetricsRow';
 import { StepProgressCard } from '@/src/components/dashboard/StepProgressCard';
 import { CALORIES_PER_STEP, METERS_PER_STEP, STEP_GOAL } from '@/src/utils/constants';
@@ -45,62 +47,100 @@ export default function HomeScreen() {
   const [steps, setSteps] = useState<number>(0);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [summary, setSummary] = useState<DailyStepSummaryDto | null>(null);
+  const [refreshDebugMessage, setRefreshDebugMessage] = useState<string>('');
   const [activeChallengeTopFive, setActiveChallengeTopFive] = useState<ChallengeLeaderboardEntryDto[]>([]);
   const [activeChallengeName, setActiveChallengeName] = useState<string>('');
   const [healthNews, setHealthNews] = useState<HealthNewsItemDto[]>([]);
-  const stepsRef = useRef<number>(0);
-  const lastSyncedStepsRef = useRef<number>(-1);
-  const isSyncingRef = useRef(false);
   const isRefreshingRef = useRef(false);
   const refreshRunIdRef = useRef(0);
-  const reconcilingRef = useRef(false);
-
-  const syncToServerIfNeeded = useCallback(async (stepCount: number) => {
-    const normalized = Math.max(0, Math.floor(stepCount));
-    if (normalized <= 0 || normalized === lastSyncedStepsRef.current || isSyncingRef.current) return;
-    isSyncingRef.current = true;
-    try {
-      await syncTodayStepsToBackend(normalized);
-      lastSyncedStepsRef.current = normalized;
-    } catch {
-      // Keep UI stable if sync fails; next refresh will retry.
-    } finally {
-      isSyncingRef.current = false;
-    }
-  }, []);
 
   const refreshSteps = useCallback(async () => {
     if (isRefreshingRef.current) return;
     isRefreshingRef.current = true;
     const runId = ++refreshRunIdRef.current;
     setIsRefreshing(true);
+    let localSteps = 0;
+    let hasFreshHealthConnectSteps = false;
+    let localSnapshot: StepSnapshot | null = null;
+    let latestSummary: DailyStepSummaryDto | null = null;
     try {
-      const session = await withTimeout(
-        startBestAvailableStepFlow(),
-        12000,
-        'Step refresh timed out.'
-      );
-      if (runId !== refreshRunIdRef.current) return;
-      setSteps(session.snapshot.steps);
-      await syncToServerIfNeeded(session.snapshot.steps);
+      setRefreshDebugMessage('');
+      try {
+        const session = await withTimeout(
+          startBestAvailableStepFlow(),
+          12000,
+          'Step refresh timed out.'
+        );
+        if (runId !== refreshRunIdRef.current) return;
+        localSnapshot = session.snapshot;
+        localSteps = Math.max(0, Math.floor(session.snapshot.steps));
+        hasFreshHealthConnectSteps = true;
+        setSteps(localSteps);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'Unknown Health Connect error';
+        console.log('Health Connect refresh failed:', reason);
+        setRefreshDebugMessage(reason);
+        // Keep existing UI if Health Connect is unavailable/denied.
+      }
 
       const [summaryResult] = await Promise.allSettled([
         withTimeout(fetchTodaySummaryFromBackend(), 8000, 'Summary timeout'),
       ]);
       if (runId !== refreshRunIdRef.current) return;
       if (summaryResult.status === 'fulfilled' && summaryResult.value) {
-        setSummary(summaryResult.value);
-        const backendSteps = Math.max(0, Math.floor(summaryResult.value.totalSteps ?? 0));
-        const localSteps = Math.max(0, Math.floor(session.snapshot.steps));
-        const maxSteps = Math.max(localSteps, backendSteps);
-        if (localSteps > backendSteps) {
-          await syncToServerIfNeeded(localSteps);
-        }
-        setSteps((prev) => Math.max(prev, maxSteps));
-        stepsRef.current = Math.max(stepsRef.current, maxSteps);
-        await setCachedSteps(maxSteps);
+        latestSummary = summaryResult.value;
+        setSummary(latestSummary);
       } else {
         setSummary(null);
+      }
+
+      // Simple refresh policy:
+      // 1) Read Health Connect totals on pull.
+      // 2) Compare with backend.
+      // 3) Update backend only when mismatch exists.
+      if (hasFreshHealthConnectSteps) {
+        const backendSteps = Math.max(0, Math.floor(latestSummary?.totalSteps ?? 0));
+        const backendDistance = Math.max(
+          0,
+          Number((latestSummary?.totalDistanceMeters ?? 0).toFixed(2))
+        );
+        const backendCalories = Math.max(0, Number((latestSummary?.totalCalories ?? 0).toFixed(2)));
+        const localDistance = Math.max(
+          0,
+          Number((localSnapshot?.distanceMeters ?? localSteps * METERS_PER_STEP).toFixed(2))
+        );
+        const localCalories = Math.max(
+          0,
+          Number((localSnapshot?.calories ?? localSteps * CALORIES_PER_STEP).toFixed(2))
+        );
+        const isStepMismatch = localSteps !== backendSteps;
+        const isDistanceMismatch = Math.abs(localDistance - backendDistance) > 0.01;
+        const isCaloriesMismatch = Math.abs(localCalories - backendCalories) > 0.01;
+        if (isStepMismatch || isDistanceMismatch || isCaloriesMismatch) {
+          try {
+            await syncTodayStepsToBackend(
+              localSnapshot ?? {
+                steps: localSteps,
+                source: 'health-connect',
+                isLive: false,
+              }
+            );
+
+            // Refresh summary after successful sync so UI reflects backend truth.
+            latestSummary = await withTimeout(fetchTodaySummaryFromBackend(), 8000, 'Summary timeout');
+            if (runId !== refreshRunIdRef.current) return;
+            setSummary(latestSummary);
+          } catch {
+            setRefreshDebugMessage('Health Connect read succeeded, but backend sync failed.');
+            // Keep local steps on sync failure.
+          }
+        }
+        setSteps(localSteps);
+        await setCachedSteps(localSteps);
+      } else {
+        const backendSteps = Math.max(0, Math.floor(latestSummary?.totalSteps ?? 0));
+        setSteps(backendSteps);
+        await setCachedSteps(backendSteps);
       }
 
       try {
@@ -132,7 +172,10 @@ export default function HomeScreen() {
       } catch {
         setHealthNews([]);
       }
-    } catch {
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'Unknown refresh error';
+      console.log('Dashboard refresh failed:', reason);
+      setRefreshDebugMessage(reason);
       // Keep cached display on refresh errors.
     } finally {
       if (runId === refreshRunIdRef.current) {
@@ -140,34 +183,7 @@ export default function HomeScreen() {
         setIsRefreshing(false);
       }
     }
-  }, [syncToServerIfNeeded]);
-
-  const reconcileLocalAndBackendSteps = useCallback(async () => {
-    if (reconcilingRef.current) return;
-    reconcilingRef.current = true;
-    try {
-      const localNow = Math.max(0, Math.floor(stepsRef.current));
-      const backendSummary = await withTimeout(
-        fetchTodaySummaryFromBackend(),
-        8000,
-        'Summary timeout'
-      );
-      const backendNow = Math.max(0, Math.floor(backendSummary?.totalSteps ?? 0));
-
-      if (localNow > backendNow) {
-        await syncToServerIfNeeded(localNow);
-      }
-
-      const maxSteps = Math.max(localNow, backendNow);
-      setSteps((prev) => Math.max(prev, maxSteps));
-      stepsRef.current = Math.max(stepsRef.current, maxSteps);
-      await setCachedSteps(maxSteps);
-    } catch {
-      // Keep current UI state on periodic reconciliation failures.
-    } finally {
-      reconcilingRef.current = false;
-    }
-  }, [syncToServerIfNeeded]);
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -177,21 +193,23 @@ export default function HomeScreen() {
     })();
   }, [refreshSteps]);
 
-  useEffect(() => { stepsRef.current = steps; }, [steps]);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      void reconcileLocalAndBackendSteps();
-    }, 60_000);
-    return () => clearInterval(timer);
-  }, [reconcileLocalAndBackendSteps]);
+  useFocusEffect(
+    useCallback(() => {
+      void refreshSteps();
+      return undefined;
+    }, [refreshSteps])
+  );
 
   const progress = Math.min(1, steps / STEP_GOAL);
   const progressPct = Math.round(progress * 100);
+  const summaryDistanceMeters = summary?.totalDistanceMeters ?? 0;
+  const summaryCalories = summary?.totalCalories ?? 0;
   const totalDistanceKm = (
-    (summary?.totalDistanceMeters ?? steps * METERS_PER_STEP) / 1000
+    summaryDistanceMeters > 0 ? summaryDistanceMeters / 1000 : (steps * METERS_PER_STEP) / 1000
   ).toFixed(2);
-  const totalCalories = Math.round(summary?.totalCalories ?? steps * CALORIES_PER_STEP);
+  const totalCalories = Math.round(
+    summaryCalories > 0 ? summaryCalories : steps * CALORIES_PER_STEP
+  );
 
   return (
     <SafeAreaView style={styles.screen} edges={['top']}>
@@ -211,7 +229,7 @@ export default function HomeScreen() {
         <View style={styles.header}>
           <View>
             <Text style={styles.greeting}>{getGreeting()}</Text>
-            <Text style={styles.pageTitle}>Dashboard</Text>
+            <Text style={styles.pageTitle}>Mamsys Health</Text>
           </View>
           <View style={styles.dateBadge}>
             <Ionicons name="calendar-outline" size={13} color="#0f766e" />
@@ -294,6 +312,12 @@ export default function HomeScreen() {
                 </Pressable>
               ))}
             </ScrollView>
+          </View>
+        )}
+        {!!refreshDebugMessage && (
+          <View style={styles.debugCard}>
+            <Ionicons name="information-circle-outline" size={16} color="#b45309" />
+            <Text style={styles.debugText}>{refreshDebugMessage}</Text>
           </View>
         )}
       </ScrollView>
@@ -468,5 +492,19 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: '#94a3b8',
     fontWeight: '600',
+  },
+  debugCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#fffbeb',
+    borderRadius: 14,
+    padding: 12,
+  },
+  debugText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#92400e',
+    fontWeight: '500',
   },
 });
